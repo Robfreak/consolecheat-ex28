@@ -144,12 +144,14 @@ function beginQuestion(g: Game, now: number): Game {
   const delay = g.settings.readingDelay * 1000;
   return {
     ...g,
-    phase: delay > 0 ? "reading" : "armed",
+    // A reading delay of 0 means "manual only": the question waits in "reading" with no end
+    // time, so tick() never arms it; only the host arms (Space, × or the button).
+    phase: "reading",
     paused: false,
     pausedFrom: null,
     states: freshStates(g.players.length),
     readingEndsAt: delay > 0 ? now + delay : null,
-    armedAt: delay > 0 ? null : now,
+    armedAt: null,
     buzzed: null,
     answerEndsAt: null,
     pausedRemaining: null,
@@ -191,6 +193,8 @@ export function canBuzz(g: Game, player: number, now: number): boolean {
 export function lockRemaining(g: Game, player: number, now: number): number {
   const s = g.states[player];
   if (!s || s.lockUntil === null) return 0;
+  // While paused, lockUntil holds the remaining lock time instead of an absolute time.
+  if (g.paused) return Math.max(0, s.lockUntil);
   return Math.max(0, s.lockUntil - now);
 }
 

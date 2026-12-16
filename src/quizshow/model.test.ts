@@ -7,6 +7,7 @@ import {
   cleanPlayerName,
   judgeCorrect,
   judgeWrong,
+  lockRemaining,
   nextQuestion,
   pause,
   ranking,
@@ -45,7 +46,9 @@ test("reading delay: buzzers are locked until the delay ends, then armed automat
   assert.equal(r.game.armedAt, 3000);
   assert.deepEqual(r.events, ["armed"]);
   const manual = startGame(P, 3, S({ readingDelay: 0 }), 0);
-  assert.equal(manual.phase, "armed");
+  assert.equal(manual.phase, "reading");
+  assert.equal(manual.readingEndsAt, null);
+  assert.equal(manual.armedAt, null);
 });
 
 test("buzz resolution: the first valid buzz wins and starts the answer timer", () => {
@@ -219,4 +222,76 @@ test("shuffle keeps every question exactly once", () => {
   const g = startGame(P, 10, S({ shuffle: true }), 0, 42);
   assert.deepEqual(g.order.slice().sort((a, b2) => a - b2), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.deepEqual(startGame(P, 10, S(), 0).order, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+});
+
+test("reading delay 0: manual only, never auto-arms, even after a long time", () => {
+  let g = startGame(P, 3, S({ readingDelay: 0 }), 0);
+  for (const t of [0, 1, 3000, 60000, 3600000]) {
+    const r = tick(g, t);
+    assert.equal(r.game.phase, "reading", "t=" + t);
+    assert.deepEqual(r.events, []);
+    g = r.game;
+  }
+  // a buzz while waiting for the host is a false start
+  const fs = resolveBuzzes(g, [b(1, 5000)], 5000);
+  assert.deepEqual(fs.falseStarts, [1]);
+  assert.equal(fs.winner, null);
+  assert.equal(fs.game.phase, "reading");
+  // pause and resume keep waiting
+  const paused = resume(pause(g, 7000), 9000);
+  assert.equal(tick(paused, 100000).game.phase, "reading");
+  // the next question with delay 0 also waits for the host
+  const n = nextQuestion(reveal(arm(g, 8000)), 8500);
+  assert.equal(n.phase, "reading");
+  assert.equal(tick(n, 99999).game.phase, "reading");
+});
+
+test("reading delay 0: the host arms by hand, then buzzes are valid", () => {
+  const g = startGame(P, 3, S({ readingDelay: 0 }), 0);
+  assert.equal(arm({ ...g, paused: true }, 2000).phase, "reading", "no arming while paused");
+  const a = arm(g, 2000);
+  assert.equal(a.phase, "armed");
+  assert.equal(a.armedAt, 2000);
+  assert.equal(resolveBuzzes(a, [b(2, 2000)], 2010).winner, 2);
+  assert.deepEqual(resolveBuzzes(a, [b(2, 1999)], 2010).falseStarts, [2]);
+  assert.equal(arm(a, 3000), a, "arming an armed game does nothing");
+});
+
+test("pause: a locked player shows the remaining lock during the pause and the lock continues after resume", () => {
+  let g = startGame(P, 3, S({ readingDelay: 3, falseStartSeconds: 1.5 }), 0);
+  g = resolveBuzzes(g, [b(1, 500)], 500).game; // locked until 2000
+  assert.equal(lockRemaining(g, 1, 800), 1200);
+  const p = pause(g, 1000);
+  assert.equal(lockRemaining(p, 1, 1000), 1000);
+  assert.equal(lockRemaining(p, 1, 50000), 1000, "the displayed lock does not change while paused");
+  assert.equal(lockRemaining(p, 0, 50000), 0);
+  assert.equal(tick(p, 50000).game, p);
+  const r = resume(p, 60000);
+  assert.equal(lockRemaining(r, 1, 60000), 1000);
+  assert.equal(lockRemaining(r, 1, 60500), 500);
+  assert.equal(tick(r, 60999).game.states[1].lockUntil, 61000);
+  assert.equal(lockRemaining(tick(r, 61000).game, 1, 61000), 0);
+  // pause after the lock already expired stores 0
+  const late = pause(tick(g, 1500).game, 2500);
+  assert.equal(lockRemaining(late, 1, 2500), 0);
+});
+
+test("boundary: a buzz at or after the exact arm time is valid, before it is a false start", () => {
+  const g = startGame(P, 3, S({ readingDelay: 3 }), 0); // arms at 3000
+  // same frame at 3010: the reading delay is ended first, then the buzzes are resolved
+  const frame = tick(g, 3010).game;
+  assert.equal(frame.phase, "armed");
+  assert.equal(frame.armedAt, 3000);
+  const at = resolveBuzzes(frame, [b(0, 3000)], 3010);
+  assert.equal(at.winner, 0);
+  assert.deepEqual(at.falseStarts, []);
+  const after = resolveBuzzes(frame, [b(1, 3000.5)], 3010);
+  assert.equal(after.winner, 1);
+  const before = resolveBuzzes(frame, [b(2, 2999.9)], 3010);
+  assert.deepEqual(before.falseStarts, [2]);
+  assert.equal(before.winner, null);
+  // mixed batch: the early buzz is a false start, the later one wins
+  const mixed = resolveBuzzes(frame, [b(3, 2990), b(1, 3005)], 3010);
+  assert.deepEqual(mixed.falseStarts, [3]);
+  assert.equal(mixed.winner, 1);
 });

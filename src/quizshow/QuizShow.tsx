@@ -405,6 +405,20 @@ export function QuizShow({ text, lang, generation }: { text: Copy; lang: Lang; g
         const p = playerForPad(padsRef.current, d.playerCount, edge.key);
         if (p >= 0 && viewRef.current === "game") pendingRef.current.push({ player: p, t, seq: seqRef.current++ });
       }
+      // End the reading delay first, so a reading delay that ended before this frame arms the buzzers
+      // at its exact end time before the queued buzzes are resolved. resolveBuzzes then
+      // compares each buzz timestamp with armedAt: at or after it is valid, before it is a false start.
+      const before = gameRef.current;
+      if (before && viewRef.current === "game" && before.phase === "reading") {
+        const r = tick(before, t);
+        if (r.game !== before) {
+          applyGame(r.game);
+          if (r.events.includes("armed")) {
+            say(textRef.current.announceArmed);
+            cue("armed");
+          }
+        }
+      }
       flushBuzzes(t);
       const g = gameRef.current;
       if (g && viewRef.current === "game") {
